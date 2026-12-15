@@ -1,0 +1,242 @@
+"""Observe a named test process in Docker Desktop. Only designed for a clean CI VM."""
+import base64
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import time
+import unicodedata
+
+LABEL = "sample-check-318"
+EXPECTED = b"sum=8\n"
+HOME = Path.home()
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def cmd(*args, raw=False, timeout=20):
+    result = sp.run(args, stdout=sp.PIPE, stderr=sp.PIPE, timeout=timeout)
+    if result.returncode:
+        error = result.stderr.decode(errors="replace")
+        if "permission denied" in error.lower():
+            raise RuntimeError("access refused: " + args[0])
+        raise RuntimeError(f"{args[0]} {args[1]} returned {result.returncode}")
+    return result.stdout if raw else result.stdout.decode().strip()
+
+def docker(*args, **opts):
+    return cmd("docker", "--context", "desktop-linux", *args, **opts)
+
+def report(label, obj):
+    print(label, json.dumps(obj, sort_keys=True, ensure_ascii=True), flush=True)
+
+def norm(x):
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", x).lower())
+
+def frame():
+    from PIL import ImageGrab
+    img = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+    pic = img.resize((img.width * 2, img.height * 2))
+    out = io.BytesIO()
+    pic.save(out, format="PNG")
+    data = sp.run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"],
+                  input=out.getvalue(), capture_output=True, timeout=18, check=True).stdout.decode()
+    rows = []
+    for r in csv.DictReader(io.StringIO(data), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if r.get("level") != "5" or not r.get("text") or not norm(r["text"]):
+            continue
+        x,y,w,h = (int(r[k]) // 2 for k in ("left","top","width","height"))
+        rows.append((norm(r["text"]), x,y,x+w+1,y+h+1))
+    return img, rows
+
+def matching(rows, name):
+    key = norm(name)
+    hits = []
+    for i, cell in enumerate(rows):
+        text,x,y,r,b = cell
+        if text == key:
+            hits.append(cell)
+            continue
+        if not key.startswith(text):
+            continue
+        for piece in rows[i+1:i+6]:
+            if abs(y-piece[2]) > 8 or not -3 <= piece[1]-r < 24:
+                break
+            text += piece[0]
+            r = piece[3]
+            b = max(b,piece[4])
+            if text == key:
+                hits.append((key,x,y,r,b))
+                break
+            if not key.startswith(text):
+                break
+    return hits
+
+def has(rows, name):
+    return bool(matching(rows, name))
+
+def clip(img, box):
+    # Only a positively recognized word is retained. No full screen leaves memory.
+    _, x, y, r, b = box
+    require(2 <= r-x <= 320 and 3 <= b-y <= 54, "unexpected word size")
+    im = img.crop((x,y,r,b)).convert("L")
+    data = io.BytesIO()
+    im.save(data, format="PNG")
+    return {"word":box[0], "bounds":box[1:], "png":base64.b64encode(data.getvalue()).decode("ascii")}
+
+def click(rows, *choices):
+    # No keystrokes. Only use an unambiguous visible word on the current desktop.
+    for option in choices:
+        hits = matching(rows,option)
+        if len(hits) != 1:
+            continue
+        _,x,y,r,b = hits[0]
+        cmd("xdotool","mousemove",str((x+r)//2),str((y+b)//2))
+        cmd("xdotool","click","1")
+        print("VISIBLE_CONTROL",norm(option),flush=True)
+        time.sleep(2)
+        return True
+    return False
+
+def signals(rows):
+    words="docker desktop agreement subscription service accept decline finish recommended settings welcome continue skip account sign signin email personal work linux running engine containers images volumes builds extensions dashboard error failed kubernetes stopped starting running stop created exited search settings learning later close start confirm update virtual machine login resource unsupported terms try survey use quit apply restart".split()
+    return sorted(set(x[0] for x in rows)&set(words))
+
+def check_startup():
+    # Expose only error categories, never general app logs or session details.
+    p=HOME/"desktop.log"
+    s=p.read_text(errors="replace")[-10000:].lower() if p.exists() else ""
+    errors=[x for x in ("permission denied","access denied","no usable sandbox","sandbox is not running","fatal:","failed to launch","missing x server","could not connect to display","cannot open display","trace/breakpoint trap") if x in s]
+    if errors:
+        report("STARTUP_SIGNAL",errors)
+        raise RuntimeError("interrupted by desktop startup error")
+
+def ready():
+    agreed=False
+    did=set()
+    last=None
+    for i in range(62):
+        check_startup()
+        img,rows=frame()
+        sig=signals(rows)
+        if sig!=last:
+            report("DESKTOP_VIEW",sig);last=sig
+        if has(rows,"accept") and has(rows,"agreement") and has(rows,"docker") and has(rows,"subscription"):
+            require(not agreed, "agreement still visible")
+            require(os.environ.get("TEST_AGREEMENT")=="accepted", "manual consent absent")
+            agreed=click([r for r in rows if r[2]>=img.height*0.50],"Accept")
+            continue
+        if not agreed:
+            time.sleep(2)
+            continue
+        if (has(rows,"welcome") or has(rows,"sign") or has(rows,"account") or has(rows,"personal")) and "skip" not in did:
+            if click(rows,"Skip for now","Continue without signing in","Skip"):
+                did.add("skip")
+                continue
+        if has(rows,"finish") and has(rows,"recommended") and has(rows,"settings") and "finish" not in did:
+            if click(rows,"Finish"):
+                did.add("finish")
+                continue
+        if has(rows,"containers") and has(rows,"images"):
+            if "containers" not in did:
+                left=[r for r in rows if r[1]<img.width*0.32]
+                if click(left,"Containers"):
+                    did.add("containers")
+                    continue
+            if (HOME/".docker/desktop/docker.sock").exists():
+                ver=sp.run(["docker","--context","desktop-linux","info","--format","{{.OperatingSystem}}|{{.ServerVersion}}"],
+                           capture_output=True, text=True, timeout=45)
+                if "permission denied" in ver.stderr.lower():
+                    raise RuntimeError("desktop context permission denied")
+                if not ver.returncode and ver.stdout.startswith("Docker Desktop|"):
+                    return ver.stdout.strip()
+        time.sleep(2)
+    raise RuntimeError("no confirmed Desktop window with a Desktop engine")
+
+def state(cid, image, status):
+    x=json.loads(docker("container","inspect",cid))[0]
+    require(x["Id"]==cid and x["Image"]==image and x["Name"]=="/"+LABEL,"identity")
+    require(x["State"]["Status"]==status, "process state")
+    require(x["HostConfig"]["NetworkMode"]=="none", "network")
+    return x["State"]
+
+def visible(cid,image,status):
+    aliases={"created":["created"],"running":["running"],"exited":["exited","exited0","stopped"]}
+    for i in range(12):
+        img,rows=frame()
+        if i in (0,4,11):
+            report("DESKTOP_STATE",{"expected":status,"words":signals(rows),"name_found":has(rows,LABEL),
+                                     "id_found":has(rows,cid[:12])})
+        for name in matching(rows,LABEL):
+            same=[c for c in rows if abs((c[2]+c[4])-(name[2]+name[4]))<=46]
+            marker=next((c for c in same if c[0] in aliases[status]),None)
+            if not marker or not has(rows,"containers"):
+                continue
+            current=state(cid,image,status)
+            idbox=next((c for c in same if c[0]==cid[:12]),None)
+            crops=[clip(img,name),clip(img,marker)]
+            if idbox:
+                crops.append(clip(img,idbox))
+            report("DESKTOP_ROW",dict(status=status,name=LABEL,id=cid,image=image,
+                   screen_sha256=sha(img.tobytes()),matches=crops,exit=current["ExitCode"]))
+            return
+        time.sleep(1)
+    raise RuntimeError("container name and state not observed in one row: "+status)
+
+def verify(data,original,cid,image,final):
+    require(re.fullmatch(r"[0-9a-f]{64}",cid) and re.fullmatch(r"sha256:[0-9a-f]{64}",image),"identifiers")
+    require(final["Status"]=="exited" and final["ExitCode"]==0 and not final["Running"],"exit")
+    require(data==EXPECTED and original==EXPECTED, "output")
+    return sha(data)
+
+def test():
+    cid="a"*64
+    image="sha256:"+"b"*64
+    state0={"Status":"exited","ExitCode":0,"Running":False}
+    valid=[EXPECTED,EXPECTED,cid,image,state0]
+    verify(*valid)
+    invalid=[(0,b"sum=9\n"),(1,b"sum=8\r\n"),(2,cid[:12]),(3,cid),(4,dict(state0,ExitCode=1)),(4,dict(state0,Running=True))]
+    for i,value in invalid:
+        bad=valid.copy();bad[i]=value
+        try: verify(*bad)
+        except RuntimeError: continue
+        raise AssertionError(i)
+    require(matching([("sample",1,1,60,18),("check",65,1,100,18),("318",103,1,124,18)],LABEL),"words")
+    require(not matching([("sample",1,1,60,18),("check318",65,80,100,98)],LABEL),"different rows")
+    report("COMPARATOR",dict(negative=len(invalid)+1,positive=2,expected=sha(EXPECTED)))
+
+def main():
+    test()
+    engine=ready()
+    print("ENGINE",engine,flush=True)
+    require(not docker("ps","-aq"),"expected isolated context")
+    image=docker("image","import","local.tar","sample-check:local",timeout=60)
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}",image),"import digest")
+    cid=docker("create","--name",LABEL,"--network","none","--cap-drop","ALL",
+               "--security-opt","no-new-privileges:true","--pull","never",image,"/probe")
+    require(re.fullmatch(r"[0-9a-f]{64}",cid),"container id")
+    visible(cid,image,"created")
+    require(docker("start",cid)==cid,"start")
+    visible(cid,image,"running")
+    docker("exec",cid,"/probe","finish")
+    require(docker("wait",cid)=="0","completion")
+    visible(cid,image,"exited")
+    final=state(cid,image,"exited")
+    docker("cp",cid+":/result.txt","recovered.txt")
+    data=Path("recovered.txt").read_bytes()
+    logs=docker("logs",cid,raw=True)
+    digest=verify(data,logs,cid,image,final)
+    report("DESKTOP_RESULT",dict(id=cid,image=image,name=LABEL,state=final["Status"],exit=final["ExitCode"],
+           output=data.decode(),stdout=logs.decode(),sha256=digest,engine=engine,context="desktop-linux",
+           desktop=cmd("dpkg-query","-W","-f=${Version}","docker-desktop"),test_sha256=sha(Path(__file__).read_bytes())))
+
+if __name__=="__main__":
+    if sys.argv[1:]==["--test"]: test()
+    else: main()

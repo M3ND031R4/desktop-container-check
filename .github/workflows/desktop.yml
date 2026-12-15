@@ -1,0 +1,34 @@
+name: Desktop lifecycle
+on:
+  workflow_dispatch:
+    inputs:
+      agreement:
+        description: 'I have accepted the Docker Subscription Service Agreement for this use'
+        type: boolean
+        required: true
+        default: false
+permissions: {}
+jobs:
+  cycle:
+    if: inputs.agreement == true && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.repository == 'M3ND031R4/desktop-container-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Read the exact revision and test the comparator
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git fetch --quiet --no-tags --depth=1 https://github.com/M3ND031R4/desktop-container-check.git "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "REVISION $GITHUB_SHA IMAGE $ImageOS $ImageVersion"
+          bash -n install.sh
+          bash -n session.sh
+          python3 -I -B check.py --test
+      - name: Exercise the public test program in Docker Desktop
+        shell: bash
+        env:
+          TEST_ENVIRONMENT: ${{ runner.environment }}
+          MANUAL_TERMS: ${{ inputs.agreement && 'accepted' || 'absent' }}
+        run: bash install.sh
