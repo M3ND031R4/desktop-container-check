@@ -109,10 +109,36 @@ def signals(rows):
     words="docker desktop agreement subscription service accept decline finish recommended settings welcome continue skip account sign signin email personal work linux running engine containers images volumes builds extensions dashboard error failed kubernetes stopped starting running stop created exited search settings learning later close start confirm update virtual machine login resource unsupported terms try survey use quit apply restart".split()
     return sorted(set(x[0] for x in rows)&set(words))
 
+DENIAL=re.compile(r"permission denied|access denied|\beacces\b|operation not permitted",re.I)
+MARKS=("/dev/kvm","/dev/dri","/dev/net/tun","/dev/fuse","/sys/","/proc/","/var/lib/",
+       "/etc/","/opt/","/tmp/","/home/","/run/user/","/run/docker.sock","/run/","/var/run/",
+       "/usr/local/bin","/usr/bin/","docker.sock","desktop.sock","docker-desktop","engine",
+       "logind","systemd","journal","session","bus","dconf","gsettings","kernel","sysctl","socket",
+       "mount","namespace","vhost","vsock","keyring","keychain","credentials","iptables",
+       "cache","tmp","config","pid","display","x11","xauthority","qemu","kvm","apparmor","sandbox",
+       "gpu","electron","symlink","sudo","chown","chmod","audit","polkit","seccomp","crashpad",
+       "proxy","desktop-linux","backend","gui","port","settings","machine","update","extension",
+       "debug","warn","info","error","fatal","read","stat","listen","dial","open","connect",
+       "write","mkdir","create","start","bind","fetch","check","file","memory","network","init",
+       "probe","boot","external","host","devices","libvirt","vmnet","daemon","env","stop","dns")
+def access_findings(source,data):
+    results=[]
+    for line in data.lower().splitlines():
+        if DENIAL.search(line):
+            results.append(dict(source=source,tags=[x for x in MARKS if x in line]))
+    return results
+
+def stop_on_denial(parts):
+    cases=[r for source,data in parts for r in access_findings(source,data)]
+    if cases:
+        report("REFUSAL_CLASSES",cases[:12])
+        raise RuntimeError("access refusal, check component and device")
+
 def check_startup():
     # Expose only error categories, never general app logs or session details.
     p=HOME/"desktop.log"
     s=p.read_text(errors="replace")[-10000:].lower() if p.exists() else ""
+    stop_on_denial([("launcher",s)])
     errors=[x for x in ("permission denied","access denied","no usable sandbox","sandbox is not running","fatal:","failed to launch","missing x server","could not connect to display","cannot open display","trace/breakpoint trap") if x in s]
     if errors:
         report("STARTUP_SIGNAL",errors)
@@ -125,14 +151,16 @@ def inspect_session(i,img):
     processes=run("ps","-u",str(os.getuid()),"-o","comm=")
     app=run("xdotool","search","--onlyvisible","--name","[Dd]ocker")
     log=run("journalctl","--user","-u","docker-desktop","-n","80","--no-pager").lower()
-    log+="\n"+(HOME/"desktop.log").read_text(errors="replace")[-2000:].lower()
+    parts=[("journal",log),("launcher",(HOME/"desktop.log").read_text(errors="replace")[-4096:].lower())]
     signals=["permission denied","access denied","missing","agreement","accept","starting","running","error","kvm","display","wayland","x11","library","socket","failed","sandbox","not found","dbus","segmentation fault","qemu","failed to start","xdg","service agreement","subscription","service manager","cannot connect","no space","not running","d-bus","systemd","daemon","systray","terminating","fatal","gui","uncaught","crash","renderer","gpu","memory","egl","license","missing x server","cannot open display","unix socket","user namespace","userns","not accepted","aborted","init process","refused","timeout","exited","locked","not supported"]
     appfiles=HOME/".docker/desktop/log/host"
     for file in appfiles.glob("*.log"):
         if re.search("desktop|frontend|backend|gui|electron",file.name,re.I):
             with file.open("rb") as fp:
-                fp.seek(max(0,file.stat().st_size-6000))
-                log+="\\n"+fp.read().decode(errors="replace").lower()
+                fp.seek(max(0,file.stat().st_size-18000))
+                source=re.search("frontend|backend|gui|electron|desktop",file.name,re.I).group().lower()
+                parts.append((source,fp.read().decode(errors="replace").lower()))
+    log="\n".join(data for _,data in parts)
     sig=[w for w in signals if w in log]
     issues=[z for z in log.splitlines() if any(w in z for w in ("failed","fatal","error","cannot","exited","exception"))]
     hints=sorted(set(re.findall(r"\b(?:enoent|econnrefused|eperm|enospc|eacces|enoexec|econnreset|[a-z0-9_.-]+\.so\.?[\d.]*|0x[0-9a-f]{4,8}|[a-z]+error|xauthority|xdisplay|egl|dbus|systemd|libgtk|display|x11|qemu|glx|gpu|wayland|sandbox|zygote|renderer|gsettings|dconf|electron|crashpad|file|bus|memory|license|terms|subscription|xdg|unsupported|kvm|backend|gui|failed|shutdown|pipe|connect|connection|exited|startup|killed)\b"," ".join(issues))))
@@ -141,6 +169,7 @@ def inspect_session(i,img):
           pixels=img.getextrema(),mate="mate-session" in processes,marco="marco" in processes,
           electron="Docker Desktop" in processes,backend="com.docker" in processes,
           sock=(HOME/".docker/desktop/docker.sock").exists()))
+    stop_on_denial(parts)
     require(not ({"permission denied","access denied"} & set(sig)), "access refusal")
     require(status!="failed","service failed")
     if i>=10 and status=="inactive" and not app:
@@ -238,7 +267,10 @@ def test():
         raise AssertionError(i)
     require(matching([("sample",1,1,60,18),("check",65,1,100,18),("318",103,1,124,18)],LABEL),"words")
     require(not matching([("sample",1,1,60,18),("check318",65,80,100,98)],LABEL),"different rows")
-    report("COMPARATOR",dict(negative=len(invalid)+1,positive=2,expected=sha(EXPECTED)))
+    fields=access_findings("sample","warn cannot open /dev/kvm: permission denied\nprivate text")
+    require(fields==[dict(source="sample",tags=["/dev/kvm","kvm","warn","open"])],"classification")
+    require(not access_findings("sample","starting normally"),"no denial")
+    report("COMPARATOR",dict(negative=len(invalid)+2,positive=3,expected=sha(EXPECTED)))
 
 def main():
     test()

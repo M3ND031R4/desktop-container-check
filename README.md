@@ -20,3 +20,6 @@ A integração destina-se exclusivamente ao executor descartável e público ind
 Acione o fluxo somente após verificar a elegibilidade do uso e aceitar o [contrato da Docker](https://www.docker.com/legal/docker-subscription-service-agreement/). A confirmação fica desmarcada por padrão. Quando o operador a confirma explicitamente, o programa procura o botão de aceite no diálogo reconhecido. Nenhum cadastro ou assinatura é criado. O fluxo pode falhar se a janela, o idioma, a disponibilidade de KVM ou os pacotes mudarem. Não há acionamento em push, agendamento, envio de artefatos ou cache.
 
 A licença MIT cobre somente o código deste projeto. O Docker Desktop e os demais componentes continuam sujeitos às licenças de seus respectivos titulares.
+
+
+A checagem confirma a API KVM e os diretórios privados do mesmo usuário antes de iniciar o aplicativo. Uma negativa de acesso interrompe o ensaio. O diagnóstico separa os componentes e lista somente categorias previamente definidas, sem copiar logs da sessão.
