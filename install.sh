@@ -26,7 +26,8 @@ sudo apt-get -qq update
 sudo env DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends --no-remove install \
   "$pkg" xvfb xauth xdotool x11-utils gnome-terminal at-spi2-core python3-pyatspi python3-pil \
   python3-gi tesseract-ocr tesseract-ocr-eng dbus-x11 mate-session-manager mate-settings-daemon \
-  mate-panel marco mate-desktop-common mate-themes qemu-system-x86 fonts-dejavu-core >"$RUNNER_TEMP/packages.log"
+  mate-panel marco mate-desktop-common mate-themes qemu-system-x86 fonts-dejavu-core \
+  dbus-user-session libnss3 libxss1 libasound2t64 libgbm1 libgtk-3-0t64 libnotify4 libxkbcommon0 libatspi2.0-0t64 >"$RUNNER_TEMP/packages.log"
 dpkg -L docker-desktop | grep -E '/(Docker Desktop|docker-desktop|docker-desktop.desktop)$'
 dpkg-query -W docker-desktop qemu-system-x86 mate-session-manager python3-pil tesseract-ocr
 getent group kvm >/dev/null
@@ -40,4 +41,4 @@ cd /var/tmp
 sudo --user panelcheck --set-home env -i HOME=/home/panelcheck USER=panelcheck LOGNAME=panelcheck TEST_AGREEMENT="$MANUAL_TERMS" \
   LANG=C.UTF-8 LANGUAGE=en PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$u" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$u/bus" \
-  xvfb-run --auto-servernum -s '-screen 0 1440x940x24 -nolisten tcp' bash /home/panelcheck/session.sh
+  xvfb-run --auto-servernum -s '-screen 0 1440x940x24 -nolisten tcp' dbus-run-session -- bash /home/panelcheck/session.sh

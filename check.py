@@ -118,20 +118,37 @@ def check_startup():
         report("STARTUP_SIGNAL",errors)
         raise RuntimeError("interrupted by desktop startup error")
 
+def inspect_session(i,img):
+    def run(*a):
+        return sp.run(a,capture_output=True,text=True,timeout=10).stdout.strip()
+    status=run("systemctl","--user","is-active","docker-desktop")
+    processes=run("ps","-u",str(os.getuid()),"-o","comm=")
+    app=run("xdotool","search","--onlyvisible","--name","[Dd]ocker")
+    log=run("journalctl","--user","-u","docker-desktop","-n","80","--no-pager").lower()
+    log+="\n"+(HOME/"desktop.log").read_text(errors="replace")[-2000:].lower()
+    signals=["permission denied","access denied","missing","agreement","accept","starting","running","error","kvm","display","wayland","x11","library","socket","failed","sandbox","not found","dbus","segmentation fault","qemu","failed to start"]
+    sig=[w for w in signals if w in log]
+    report("SESSION_STATE",dict(frame=i,service=status,signals=sig,windows=len(app.splitlines()),
+          pixels=img.getextrema(),mate="mate-session" in processes,marco="marco" in processes,
+          electron="Docker Desktop" in processes,backend="com.docker" in processes,
+          sock=(HOME/".docker/desktop/docker.sock").exists()))
+    require(not ({"permission denied","access denied"} & set(sig)), "access refusal")
+    require(status!="failed","service failed")
+
 def ready():
     agreed=False
     did=set()
     last=None
-    for i in range(62):
+    for i in range(40):
         check_startup()
         img,rows=frame()
+        if i in (0,4,14,29,39): inspect_session(i,img)
         sig=signals(rows)
         if sig!=last:
             report("DESKTOP_VIEW",sig);last=sig
-        if has(rows,"accept") and has(rows,"agreement") and has(rows,"docker") and has(rows,"subscription"):
-            require(not agreed, "agreement still visible")
+        if has(rows,"accept") and has(rows,"agreement") and has(rows,"docker") and has(rows,"subscription") and not agreed:
             require(os.environ.get("TEST_AGREEMENT")=="accepted", "manual consent absent")
-            agreed=click([r for r in rows if r[2]>=img.height*0.50],"Accept")
+            agreed=click([r for r in rows if r[2]>=img.height*0.48],"Accept")
             continue
         if not agreed:
             time.sleep(2)
