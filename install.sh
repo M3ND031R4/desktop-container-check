@@ -41,4 +41,4 @@ cd /var/tmp
 sudo --user panelcheck --set-home env -i HOME=/home/panelcheck USER=panelcheck LOGNAME=panelcheck TEST_AGREEMENT="$MANUAL_TERMS" \
   LANG=C.UTF-8 LANGUAGE=en PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$u" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$u/bus" \
-  xvfb-run --auto-servernum -s '-screen 0 1440x940x24 -nolisten tcp' dbus-run-session -- bash /home/panelcheck/session.sh
+  xvfb-run --auto-servernum -s '-screen 0 1440x940x24 -nolisten tcp' bash /home/panelcheck/session.sh

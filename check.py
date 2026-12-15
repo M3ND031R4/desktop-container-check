@@ -126,14 +126,25 @@ def inspect_session(i,img):
     app=run("xdotool","search","--onlyvisible","--name","[Dd]ocker")
     log=run("journalctl","--user","-u","docker-desktop","-n","80","--no-pager").lower()
     log+="\n"+(HOME/"desktop.log").read_text(errors="replace")[-2000:].lower()
-    signals=["permission denied","access denied","missing","agreement","accept","starting","running","error","kvm","display","wayland","x11","library","socket","failed","sandbox","not found","dbus","segmentation fault","qemu","failed to start"]
+    signals=["permission denied","access denied","missing","agreement","accept","starting","running","error","kvm","display","wayland","x11","library","socket","failed","sandbox","not found","dbus","segmentation fault","qemu","failed to start","xdg","service agreement","subscription","service manager","cannot connect","no space","not running","d-bus","systemd","daemon","systray","terminating","fatal","gui","uncaught","crash","renderer","gpu","memory","egl","license","missing x server","cannot open display","unix socket","user namespace","userns","not accepted","aborted","init process","refused","timeout","exited","locked","not supported"]
+    appfiles=HOME/".docker/desktop/log/host"
+    for file in appfiles.glob("*.log"):
+        if re.search("desktop|frontend|backend|gui|electron",file.name,re.I):
+            with file.open("rb") as fp:
+                fp.seek(max(0,file.stat().st_size-6000))
+                log+="\\n"+fp.read().decode(errors="replace").lower()
     sig=[w for w in signals if w in log]
+    issues=[z for z in log.splitlines() if any(w in z for w in ("failed","fatal","error","cannot","exited","exception"))]
+    hints=sorted(set(re.findall(r"\b(?:enoent|econnrefused|eperm|enospc|eacces|enoexec|econnreset|[a-z0-9_.-]+\.so\.?[\d.]*|0x[0-9a-f]{4,8}|[a-z]+error|xauthority|xdisplay|egl|dbus|systemd|libgtk|display|x11|qemu|glx|gpu|wayland|sandbox|zygote|renderer|gsettings|dconf|electron|crashpad|file|bus|memory|license|terms|subscription|xdg|unsupported|kvm|backend|gui|failed|shutdown|pipe|connect|connection|exited|startup|killed)\b"," ".join(issues))))
+    report("OBSERVED_ERRORS",hints)
     report("SESSION_STATE",dict(frame=i,service=status,signals=sig,windows=len(app.splitlines()),
           pixels=img.getextrema(),mate="mate-session" in processes,marco="marco" in processes,
           electron="Docker Desktop" in processes,backend="com.docker" in processes,
           sock=(HOME/".docker/desktop/docker.sock").exists()))
     require(not ({"permission denied","access denied"} & set(sig)), "access refusal")
     require(status!="failed","service failed")
+    if i>=10 and status=="inactive" and not app:
+        raise RuntimeError("Service inactive and window unavailable")
 
 def ready():
     agreed=False
@@ -142,7 +153,7 @@ def ready():
     for i in range(40):
         check_startup()
         img,rows=frame()
-        if i in (0,4,14,29,39): inspect_session(i,img)
+        if i in (0,4,10,19,31,39): inspect_session(i,img)
         sig=signals(rows)
         if sig!=last:
             report("DESKTOP_VIEW",sig);last=sig
