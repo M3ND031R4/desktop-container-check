@@ -23,3 +23,5 @@ A licença MIT cobre somente o código deste projeto. O Docker Desktop e os dema
 
 
 A checagem confirma a API KVM e os diretórios privados do mesmo usuário antes de iniciar o aplicativo. Uma negativa de acesso interrompe o ensaio. O diagnóstico separa os componentes e lista somente categorias previamente definidas, sem copiar logs da sessão.
+
+A interação com o diálogo exige que a janela ativa pertença ao programa instalado. A confirmação requer o botão no rodapé, em posição estável, com os termos visíveis e consentimento do operador. O teste verifica a transição para outra tela e observações do contexto `desktop-linux`. Uma falha nessa etapa não provoca um novo clique de aceite.

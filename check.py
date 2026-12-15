@@ -40,13 +40,13 @@ def report(label, obj):
 def norm(x):
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", x).lower())
 
-def frame():
+def frame(psm="11"):
     from PIL import ImageGrab
     img = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
     pic = img.resize((img.width * 2, img.height * 2))
     out = io.BytesIO()
     pic.save(out, format="PNG")
-    data = sp.run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"],
+    data = sp.run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", str(psm), "tsv"],
                   input=out.getvalue(), capture_output=True, timeout=18, check=True).stdout.decode()
     rows = []
     for r in csv.DictReader(io.StringIO(data), delimiter="\t", quoting=csv.QUOTE_NONE):
@@ -106,7 +106,7 @@ def click(rows, *choices):
     return False
 
 def signals(rows):
-    words="docker desktop agreement subscription service accept decline finish recommended settings welcome continue skip account sign signin email personal work linux running engine containers images volumes builds extensions dashboard error failed kubernetes stopped starting running stop created exited search settings learning later close start confirm update virtual machine login resource unsupported terms try survey use quit apply restart".split()
+    words="docker desktop agreement subscription service accept decline finish recommended settings welcome continue skip account sign signin email personal work linux running engine containers images volumes builds extensions dashboard error failed kubernetes stopped starting running stop created exited search settings learning later close start confirm update virtual machine login resource unsupported terms try survey use quit apply restart warning dialog reset report unexpected occurred open failed decline cancel accept permission denied network docker credentials password keyring authorize privileged policies windows ok later fatal supported starting backend close solus troubleshoot stuck sorry configuration loading personalize agree read learn free account skip skipnow work diagnostic tell choose file send retry permission daemon qemu api missing path install socket agent integration manager accessibility update acknowledge confirm unable cannot failure subscribe get start onboarding profile license create loading select finish use terms failed connecting exited created required projects project".split()
     return sorted(set(x[0] for x in rows)&set(words))
 
 DENIAL=re.compile(r"permission denied|access denied|\beacces\b|operation not permitted",re.I)
@@ -175,45 +175,143 @@ def inspect_session(i,img):
     if i>=10 and status=="inactive" and not app:
         raise RuntimeError("Service inactive and window unavailable")
 
+def focus_app():
+    # Work only within a window owned by the installed desktop application.
+    hits=sp.run(["xdotool","search","--onlyvisible","--class","[Dd]ocker"],
+                timeout=5,capture_output=True,text=True).stdout.split()
+    windows=[]
+    for wid in hits:
+        if not wid.isdigit():
+            continue
+        pid=sp.run(["xdotool","getwindowpid",wid],timeout=5,capture_output=True,text=True).stdout.strip()
+        if not pid.isdigit():
+            continue
+        try:
+            exe=Path("/proc",pid,"exe").resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        if not exe.is_relative_to("/opt/docker-desktop"):
+            continue
+        geom=cmd("xdotool","getwindowgeometry","--shell",wid)
+        g=dict(line.split("=",1) for line in geom.splitlines() if "=" in line)
+        x,y,w,h=(int(g[k]) for k in ("X","Y","WIDTH","HEIGHT"))
+        if w>=325 and h>=190:
+            windows.append((wid,x,y,w,h))
+    if not windows:
+        return None
+    active=sp.run(["xdotool","getactivewindow"],timeout=4,text=True,capture_output=True).stdout.strip()
+    chosen=next((win for win in windows if win[0]==active),None)
+    if chosen is None and len(windows)==1:
+        chosen=windows[0]
+        cmd("xdotool","windowactivate",chosen[0])
+        time.sleep(.45)
+        if cmd("xdotool","getactivewindow")!=chosen[0]:
+            return None
+    return chosen
+
+def inside(rows,win):
+    if not win:
+        return []
+    _,x,y,w,h=win
+    return [r for r in rows if x<=r[1] and r[3]<=x+w and y<=r[2] and r[4]<=y+h]
+
+def accept_box(rows,win):
+    if not win or not all(has(rows,s) for s in ("docker","subscription","agreement")):
+        return []
+    _,x,y,w,h=win
+    choices=[r for r in matching(inside(rows,win),"Accept") if r[2]>=y+h*.62 and r[1]>=x+w*.45]
+    if len(choices)!=1:
+        return []
+    return choices
+
+def check_ui():
+    win=("1",120,110,800,600)
+    text=[("docker",200,120,310,140),("subscription",330,120,430,140),("agreement",450,120,560,140)]
+    label=("accept",710,645,785,674)
+    require(accept_box(text+[label],win)==[label],"button")
+    require(not accept_box(text+[label,label],win),"two choices")
+    require(not accept_box(text+[("accept",700,410,765,428)],win),"paragraph")
+    require(not accept_box(text+[label],None),"wrong window")
+    require(not accept_box(text[1:]+[label],win),"missing terms")
+    require(not accept_box(text+[("accept",1000,635,1090,670)],win),"outside window")
+
+def engine_state():
+    if not (HOME/".docker/desktop/docker.sock").exists():
+        return None
+    try:
+        ver=sp.run(["docker","--context","desktop-linux","info","--format","{{.OperatingSystem}}|{{.ServerVersion}}"],
+                    capture_output=True, text=True, timeout=12)
+    except sp.TimeoutExpired:
+        return None
+    stop_on_denial([("desktop-cli",ver.stderr)])
+    if not ver.returncode and re.fullmatch(r"Docker Desktop\|[a-zA-Z0-9+._-]+",ver.stdout.strip()):
+        return ver.stdout.strip()
+    return None
+
 def ready():
-    agreed=False
+    sent=False
     did=set()
     last=None
-    for i in range(40):
+    confirmed=False
+    stable=None
+    for i in range(57):
         check_startup()
+        win=focus_app()
         img,rows=frame()
-        if i in (0,4,10,19,31,39): inspect_session(i,img)
-        sig=signals(rows)
-        if sig!=last:
-            report("DESKTOP_VIEW",sig);last=sig
-        if has(rows,"accept") and has(rows,"agreement") and has(rows,"docker") and has(rows,"subscription") and not agreed:
-            require(os.environ.get("TEST_AGREEMENT")=="accepted", "manual consent absent")
-            agreed=click([r for r in rows if r[2]>=img.height*0.48],"Accept")
-            continue
-        if not agreed:
+        if i in (0,3,7,12,22,35,45,56):
+            inspect_session(i,img)
+        allsig=signals(rows)
+        area=inside(rows,win)
+        sig=signals(area)
+        if (allsig,sig)!=last:
+            report("DESKTOP_VIEW",{"display":allsig,"application":sig,"bounds":win[1:] if win else []})
+            last=(allsig,sig)
+        if not win:
             time.sleep(2)
             continue
-        if (has(rows,"welcome") or has(rows,"sign") or has(rows,"account") or has(rows,"personal")) and "skip" not in did:
-            if click(rows,"Skip for now","Continue without signing in","Skip"):
+        if not sent:
+            boxes=accept_box(area,win)
+            if not boxes and has(area,"agreement"):
+                _,alt=frame("6")
+                boxes=accept_box(inside(alt,win),win)
+            if boxes:
+                require(os.environ.get("TEST_AGREEMENT")=="accepted","manual consent absent")
+                if stable!=boxes[0] or i<4:
+                    stable=boxes[0]
+                    time.sleep(2)
+                    continue
+                require(cmd("xdotool","getactivewindow")==win[0],"window changed")
+                report("AGREEMENT_BUTTON",dict(bounds=stable[1:],window=win[1:]))
+                sent=click(boxes,"Accept")
+                cmd("xdotool","mousemove","4","4")
+                continue
+            stable=None
+            time.sleep(2)
+            continue
+        if has(area,"agreement") and has(area,"accept"):
+            # A successful click alone does not demonstrate acceptance.
+            time.sleep(2)
+            continue
+        if not confirmed and (has(area,"welcome") or has(area,"containers") or has(area,"finish") or has(area,"skip")):
+            confirmed=True
+            print("AGREEMENT_VIEW_CLOSED",flush=True)
+        if (has(area,"welcome") or has(area,"sign") or has(area,"account") or has(area,"personal") or has(area,"survey") or has(area,"work")) and "skip" not in did:
+            if click(area,"Skip for now","Continue without signing in","Skip"):
                 did.add("skip")
                 continue
-        if has(rows,"finish") and has(rows,"recommended") and has(rows,"settings") and "finish" not in did:
-            if click(rows,"Finish"):
+        if has(area,"finish") and has(area,"recommended") and has(area,"settings") and "finish" not in did:
+            if click(area,"Finish"):
                 did.add("finish")
                 continue
-        if has(rows,"containers") and has(rows,"images"):
+        if has(area,"containers") and has(area,"images"):
             if "containers" not in did:
-                left=[r for r in rows if r[1]<img.width*0.32]
+                left=[r for r in area if r[1]<win[1]+win[3]*0.36]
                 if click(left,"Containers"):
                     did.add("containers")
                     continue
-            if (HOME/".docker/desktop/docker.sock").exists():
-                ver=sp.run(["docker","--context","desktop-linux","info","--format","{{.OperatingSystem}}|{{.ServerVersion}}"],
-                           capture_output=True, text=True, timeout=45)
-                if "permission denied" in ver.stderr.lower():
-                    raise RuntimeError("desktop context permission denied")
-                if not ver.returncode and ver.stdout.startswith("Docker Desktop|"):
-                    return ver.stdout.strip()
+            engine=engine_state()
+            if engine and confirmed and "containers" in did:
+                return engine
         time.sleep(2)
     raise RuntimeError("no confirmed Desktop window with a Desktop engine")
 
@@ -226,8 +324,11 @@ def state(cid, image, status):
 
 def visible(cid,image,status):
     aliases={"created":["created"],"running":["running"],"exited":["exited","exited0","stopped"]}
-    for i in range(12):
-        img,rows=frame()
+    for i in range(16):
+        win=focus_app()
+        img,rows=frame("11" if i%2==0 else "6")
+        rows=inside(rows,win)
+        if i in (0,8): inspect_session(i,img)
         if i in (0,4,11):
             report("DESKTOP_STATE",{"expected":status,"words":signals(rows),"name_found":has(rows,LABEL),
                                      "id_found":has(rows,cid[:12])})
@@ -254,6 +355,7 @@ def verify(data,original,cid,image,final):
     return sha(data)
 
 def test():
+    check_ui()
     cid="a"*64
     image="sha256:"+"b"*64
     state0={"Status":"exited","ExitCode":0,"Running":False}
@@ -270,7 +372,7 @@ def test():
     fields=access_findings("sample","warn cannot open /dev/kvm: permission denied\nprivate text")
     require(fields==[dict(source="sample",tags=["/dev/kvm","kvm","warn","open"])],"classification")
     require(not access_findings("sample","starting normally"),"no denial")
-    report("COMPARATOR",dict(negative=len(invalid)+2,positive=3,expected=sha(EXPECTED)))
+    report("COMPARATOR",dict(negative=len(invalid)+7,positive=4,expected=sha(EXPECTED)))
 
 def main():
     test()

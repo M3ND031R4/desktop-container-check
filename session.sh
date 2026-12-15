@@ -26,10 +26,12 @@ echo 'User bus and systemd manager confirmed'
 systemctl --user import-environment XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME DOCKER_CONFIG DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DESKTOP_SESSION LIBGL_ALWAYS_SOFTWARE
 dbus-update-activation-environment --systemd XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME DOCKER_CONFIG DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 mate-session >mate.log 2>&1 &
-sleep 5
+sleep 8
 if ! pgrep -x marco >/dev/null; then marco >marco.log 2>&1 & fi
 grep -E '^(Exec|TryExec)=' /usr/share/applications/docker-desktop.desktop
 ldd '/opt/docker-desktop/Docker Desktop' | awk '/not found/{print "MISSING", $1}'
+test -n "$(xdotool getdisplaygeometry)"
+xdotool mousemove 4 4
 echo "Launching the installed Docker Desktop entry on the private display."
 /opt/docker-desktop/bin/docker-desktop >desktop.log 2>&1 &
 /usr/bin/python3 -u check.py
